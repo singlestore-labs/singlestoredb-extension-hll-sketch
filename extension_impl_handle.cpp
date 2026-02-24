@@ -184,9 +184,29 @@ extension_sketch_handle_union_accum(
     void* state = TO_PTR(handle);
     if (!VALID_HANDLE(handle))
     {
-        state = hll_union_new_default();
-        hll_data_set_type(state, UNION);
+        // First sketch: store as SKETCH to preserve HIP accumulator
+        state = hll_sketch_deserialize(input);
+        hll_data_set_type(state, SKETCH);
+        extension_list_u8_free(input);
+        return TO_HND(state);
     }
+
+    // Check if we have a single sketch and need to convert to union
+    if (hll_data_get_type(state) == SKETCH)
+    {
+        // Second sketch: convert to union
+        void* unionptr = hll_union_new_default();
+        hll_union_update_with_sketch(unionptr, state);
+        hll_sketch_delete(state);
+        
+        hll_union_update_with_bytes(unionptr, input);
+        extension_list_u8_free(input);
+        
+        hll_data_set_type(unionptr, UNION);
+        return TO_HND(unionptr);
+    }
+
+    // Already a union: continue accumulating
     hll_union_update_with_bytes(state, input);
     extension_list_u8_free(input);
     return TO_HND(state);
@@ -199,10 +219,10 @@ extension_sketch_handle_union_accum_emptyisnull(
 {
     // If input is empty string, no update needed.
     //
-    if (!input->len)
+    if (!input || !input->len)
     {
-        extension_list_u8_free(input);
-        input = nullptr;
+        if (input) extension_list_u8_free(input);
+        return handle;
     }
     return extension_sketch_handle_union_accum(handle, input);
 }
